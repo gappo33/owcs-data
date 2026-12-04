@@ -200,3 +200,30 @@ assert c.restore_debug(state,bundle)==1 and state['pages'][pac]['fetched_at']==o
 assert c.restore_debug(state,bundle)==0 and state['rate_limit_until']=='2099-01-01T00:00:00+00:00'
 state['pages'][pac]={**old,'revision':2}; assert c.restore_debug(state,bundle)==0
 print('V18_MATCH_ROSTER_RESTORE_SELF_TEST_OK')
+
+# v1.9 regression: reported Dallas vs CR, 2026-12-03; observed map order/winners
+# OWTV day 2 recap corroborates results. Picker is derived, not source-confirmed.
+world=c.ROOT+'World Finals'; a='Dallas Fuel'; b='Crazy Raccoon'
+mapnames=['Lijiang Tower',"King's Row",'Aatlis','Rialto','Esperança']
+# Fixture date fixed in past for portability of offline tests.
+record=dict(team_a=a,team_b=b,score_a=2,score_b=3,finished=True,date_jst='2026-10-03T20:00:00+09:00',maps=[dict(map_no=i+1,map=name,winner=w,picker='',picker_basis='Unknown for this event',ban_a='ana',ban_b='kiriko') for i,(name,w) in enumerate(zip(mapnames,[b,a,b,a,b]))])
+original=copy.deepcopy(record); m=c.normalize_match(record,world,'WORLD')
+assert [x['picker'] for x in m['maps']]==['',a,b,a,b]
+assert [x['map'] for x in m['maps'] if x['picker']==b]==['Aatlis','Esperança']
+assert record==original
+assert c.normalize_match(m,world,'WORLD')==m
+other=c.normalize_match(record,c.ROOT+'Champions Clash','WORLD');assert not any(x['picker'] for x in other['maps'])
+gap=copy.deepcopy(record);gap['maps'].pop(1);assert not c.normalize_match(gap,world,'WORLD')['maps'][1]['picker']
+draw=copy.deepcopy(record);draw['maps'][1]['winner']='DRAW';assert not c.normalize_match(draw,world,'WORLD')['maps'][2]['picker']
+explicit=copy.deepcopy(record);explicit['maps'][2].update(picker=a,picker_basis='Explicit source');assert c.normalize_match(explicit,world,'WORLD')['maps'][2]['picker']==a
+unfinished=copy.deepcopy(record);unfinished['finished']=False;assert not any(x['picker'] for x in c.normalize_match(unfinished,world,'WORLD')['maps'])
+# Offline repair re-merges from existing page cache without modifying source rows or cooldown.
+with tempfile.TemporaryDirectory() as d:
+    orig=(c.OUT,c.OLD,sys.argv,c.p.ApiClient)
+    try:
+        c.OUT=Path(d)/'owcs_all.json';c.OLD=Path(d)/'owcs.json'
+        raw={'pages':{world:dict(event_id=world,region='WORLD',matches=[record],rosters=[],fetched_at='2026-12-03T23:00:00+00:00',parser_rev=c.PARSER_REV)},'discovered':{},'rate_limit_until':'2099-01-01T00:00:00+00:00','errors':[]}
+        c.save(c.OUT,raw);sys.argv=['collect_all.py','--repair-only'];c.p.ApiClient=lambda *a,**kw: (_ for _ in ()).throw(AssertionError('API called'))
+        c.main();fixed=c.read(c.OUT);assert fixed['pages']==raw['pages'] and fixed['rate_limit_until']==raw['rate_limit_until'];assert [x['picker'] for x in fixed['matches'][0]['maps']]==['',a,b,a,b]
+    finally:c.OUT,c.OLD,sys.argv,c.p.ApiClient=orig
+print('V19_PICK_SELF_TEST_OK: reported CR maps, cached repair, first/gap/draw unknown, explicit priority, unfinished, event scope, no API')

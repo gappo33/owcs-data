@@ -153,6 +153,31 @@ def match_id(m, event):
     # Dated matches dedupe across parent/child pages within an event, independent of side order.
     ts=m.get('date_jst') or ''; parsed=p.parse_iso_dt(ts); ts=parsed.astimezone(timezone.utc).isoformat() if parsed else ts; teams=sorted(key(x) for x in [m['team_a'],m['team_b']]); base=[event,ts,*teams]
     return hashlib.sha256('|'.join(base).encode()).hexdigest()[:24]
+# World Finals 2026: loser of the preceding map chooses the next map.
+# User-confirmed examples (CR vs Dallas, Dec 3), with match order corroborated by OWTV.
+# Derived metadata, not an explicit source field; deliberately scoped to this event.
+WORLD_PICK_EVENT = ROOT+'World Finals'
+
+def fill_world_picks(m,event):
+    if event != WORLD_PICK_EVENT or not m.get('finished'): return
+    a,b=m['team_a'],m['team_b']
+    by=defaultdict(list)
+    for x in m.get('maps',[]):
+        n=x.get('map_no')
+        if type(n) is int and n>0: by[n].append(x)
+    for n, rows in by.items():
+        if len(rows)!=1: continue
+        x=rows[0]
+        if x.get('picker') in (a,b) and x.get('picker_basis') not in ('Previous map loser','World Finals 2026: previous map loser (inferred)'): continue
+        x['picker']=''
+        x['picker_basis']='Map 1: not inferred' if n==1 else 'Previous map missing/draw/unknown'
+        prev=by.get(n-1,[])
+        if n>1 and len(prev)==1:
+            w=prev[0].get('winner')
+            if w in (a,b):
+                x['picker']=b if w==a else a
+                x['picker_basis']='World Finals 2026: previous map loser (inferred)'
+
 def normalize_match(m,event,region,aliases=None):
     m=copy.deepcopy(m); old=[m['team_a'],m['team_b']]; a,b=[alias_name(t,region,aliases or {}) for t in old]
     if not a or not b or key(a)==key(b) or any(key(t) in {'tbd','tba','bye','unknown'} for t in [a,b]): return None
@@ -172,6 +197,7 @@ def normalize_match(m,event,region,aliases=None):
     if not isinstance(m.get('score_a'),int) or not isinstance(m.get('score_b'),int): m['finished']=False
     ts=p.parse_iso_dt(m['date_jst'])
     if ts and ts>datetime.now(timezone.utc): m['finished']=False
+    fill_world_picks(m,event)
     m['id']=match_id(m,event); return m
 
 def parse_page(title, html, wiki, rev):
@@ -210,6 +236,7 @@ def parse_page(title, html, wiki, rev):
                 if h.get('finished') and w.get('finish_explicit_false'): m['finished']=False
                 rows[mid]=m
         else: rows[mid]=h or w
+    for m in rows.values(): fill_world_picks(m,event)
     if conflicts: warnings.append(f'HTML/Wikitext result conflicts: {conflicts}; verify source')
     # Never use standings (especially cumulative Swiss snapshots) as independent matches.
     if undated: warnings.append(f'{undated} undated match candidates excluded; verify source')
@@ -623,6 +650,7 @@ def main():
         merge_archive(state,read(OLD))
         new_teams={m[k] for m in state['matches'] for k in ('team_a','team_b')}
         state['name_repair_at']=now(); state['last_operation']='repair_only'; update_lifecycle(state,datetime.now(timezone.utc)); save(OUT,state)
+        print('MAP_PICK_REPAIR_OK',sum(x.get('picker_basis')=='World Finals 2026: previous map loser (inferred)' for m in state['matches'] for x in m.get('maps',[])), 'inferred World Finals maps; zero API calls')
         print('NAME_REPAIR_OK: no API calls; matches',old_count,'->',len(state['matches']),'teams',len(old_teams),'->',len(new_teams))
         print('RETIRED LABELS:',sorted(old_teams-new_teams))
         return
